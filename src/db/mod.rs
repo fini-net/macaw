@@ -1,4 +1,4 @@
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbErr};
+use sea_orm::{ConnectOptions, Database, DatabaseConnection, DbErr};
 use std::time::Duration;
 
 pub mod audit;
@@ -35,25 +35,24 @@ pub async fn connect(database_path: &str) -> Result<DatabaseConnection, DbErr> {
         .acquire_timeout(Duration::from_secs(8))
         .idle_timeout(Duration::from_secs(8))
         .max_lifetime(Duration::from_secs(8))
-        .sqlx_logging(true);
+        .sqlx_logging(true)
+        // `PRAGMA foreign_keys` is per-connection, so a one-off PRAGMA after
+        // connecting would only cover one pooled connection. sqlx already
+        // defaults this on; set it explicitly so it can't drift.
+        .map_sqlx_sqlite_opts(|o| o.foreign_keys(true));
 
-    let db = Database::connect(opt).await?;
-
-    // Enable foreign keys for SQLite
-    db.execute_unprepared("PRAGMA foreign_keys = ON;").await?;
-
-    Ok(db)
+    Database::connect(opt).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entities::prelude::{BillingItems, Customers, Invoices, Payments};
+    use crate::entities::prelude::{BillingItems, Customers, Domains, Invoices, Payments};
     use crate::entities::{billing_items, invoices, payments};
     use sea_orm::entity::prelude::Decimal;
     use sea_orm::{
-        ActiveModelTrait, ColumnTrait, DbBackend, EntityTrait, QueryFilter, Set, Statement,
-        TransactionTrait,
+        ActiveModelTrait, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, Set,
+        Statement, TransactionTrait,
     };
 
     #[test]
@@ -166,7 +165,7 @@ mod tests {
 
         billing_items::ActiveModel {
             invoice_id: Set(invoice.invoice_id),
-            domain_id: Set(domain.domain_id),
+            domain_id: Set(Some(domain.domain_id)),
             item_type: Set("renewal".to_string()),
             description: Set("example.com renewal".to_string()),
             quantity: Set(2),
@@ -180,7 +179,7 @@ mod tests {
 
         payments::ActiveModel {
             customer_id: Set(customer.customer_id),
-            invoice_id: Set(invoice.invoice_id),
+            invoice_id: Set(Some(invoice.invoice_id)),
             payment_method: Set("credit_card".to_string()),
             transaction_id: Set(Some("txn_123".to_string())),
             amount: Set(price),
@@ -210,7 +209,7 @@ mod tests {
         assert_eq!(item.quantity, 2);
 
         let payment = Payments::find()
-            .filter(payments::Column::InvoiceId.eq(invoice.invoice_id))
+            .filter(payments::Column::InvoiceId.eq(Some(invoice.invoice_id)))
             .one(&db)
             .await
             .expect("query")
@@ -260,7 +259,7 @@ mod tests {
 
         let orphan = payments::ActiveModel {
             customer_id: Set(9999),
-            invoice_id: Set(9999),
+            invoice_id: Set(Some(9999)),
             payment_method: Set("other".to_string()),
             amount: Set(Decimal::from(1)),
             ..Default::default()
@@ -268,6 +267,109 @@ mod tests {
         .insert(&db)
         .await;
         assert!(orphan.is_err(), "orphan payment should violate FKs");
+
+        db.close().await.ok();
+    }
+
+    /// The `ON DELETE` rules in `docs/schema.sql` behave as documented, and
+    /// the entities can read back the NULLs that `SET NULL` leaves behind.
+    #[tokio::test]
+    async fn on_delete_rules_match_schema() {
+        let (db, _dir) = test_db().await;
+
+        let customer = customers::create_or_get_customer(&db, "bob", "bob@example.com")
+            .await
+            .expect("create customer");
+        let domain = domains::create_or_update_domain(
+            &db,
+            domains::DomainData {
+                customer_id: customer.customer_id,
+                domain_name: "example.org".to_string(),
+                tld: domains::extract_tld("example.org"),
+                status: "active".to_string(),
+                registration_date: "2020-01-01T00:00:00+00:00".to_string(),
+                expiration_date: "2027-01-01T00:00:00+00:00".to_string(),
+                auto_renew: true,
+                transfer_lock: true,
+                auth_code: None,
+                whois_privacy: false,
+                registry_domain_id: None,
+            },
+        )
+        .await
+        .expect("create domain");
+        let invoice = invoices::ActiveModel {
+            customer_id: Set(customer.customer_id),
+            invoice_number: Set("INV-0002".to_string()),
+            due_date: Set("2026-12-31T00:00:00+00:00".to_string()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .expect("insert invoice");
+        let item = billing_items::ActiveModel {
+            invoice_id: Set(invoice.invoice_id),
+            domain_id: Set(Some(domain.domain_id)),
+            item_type: Set("registration".to_string()),
+            description: Set("example.org registration".to_string()),
+            unit_price: Set(Decimal::from(10)),
+            total_price: Set(Decimal::from(10)),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .expect("insert billing item");
+        let payment = payments::ActiveModel {
+            customer_id: Set(customer.customer_id),
+            invoice_id: Set(Some(invoice.invoice_id)),
+            payment_method: Set("paypal".to_string()),
+            amount: Set(Decimal::from(10)),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .expect("insert payment");
+
+        // customers: ON DELETE RESTRICT from domains, invoices and payments
+        assert!(
+            Customers::delete_by_id(customer.customer_id)
+                .exec(&db)
+                .await
+                .is_err(),
+            "customer with dependents should not be deletable"
+        );
+
+        // billing_items.domain_id: ON DELETE SET NULL
+        Domains::delete_by_id(domain.domain_id)
+            .exec(&db)
+            .await
+            .expect("delete domain");
+        let item = BillingItems::find_by_id(item.billing_item_id)
+            .one(&db)
+            .await
+            .expect("query")
+            .expect("billing item survives domain delete");
+        assert_eq!(item.domain_id, None);
+
+        // payments.invoice_id: SET NULL; billing_items.invoice_id: CASCADE
+        Invoices::delete_by_id(invoice.invoice_id)
+            .exec(&db)
+            .await
+            .expect("delete invoice");
+        let payment = Payments::find_by_id(payment.payment_id)
+            .one(&db)
+            .await
+            .expect("query")
+            .expect("payment survives invoice delete");
+        assert_eq!(payment.invoice_id, None);
+        assert!(
+            BillingItems::find_by_id(item.billing_item_id)
+                .one(&db)
+                .await
+                .expect("query")
+                .is_none(),
+            "billing items cascade with their invoice"
+        );
 
         db.close().await.ok();
     }

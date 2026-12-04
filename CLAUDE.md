@@ -399,7 +399,7 @@ When implementing the backend:
    - Passwords handled by Authelia (external authentication)
 3. **Row-Level Security**: Always filter queries by `customer_id` to prevent unauthorized access
 4. **Audit Logging**: Populate `audit_log` for all domain/contact/billing changes with IP address and user agent
-5. **Cargo Audit**: No advisories are ignored. The sea-orm 2.0 upgrade (sqlx 0.9) dropped the `rsa` crate (RUSTSEC-2023-0071) and moved `libsqlite3-sys` past RUSTSEC-2026-0459. The remaining `chrono` "unmaintained" notice is a warning only. This was true as of December 2026; the weekly `cargo audit` workflow is the real source of truth.
+5. **Cargo Audit**: No advisories are ignored. The sea-orm 2.0 upgrade (sqlx 0.9) dropped the `rsa` crate (RUSTSEC-2023-0071) and moved `libsqlite3-sys` past RUSTSEC-2026-0459. The remaining `chrono` "unmaintained" notice is a warning only. The weekly `cargo audit` workflow is the source of truth for current advisories.
 
 ## GitHub Actions Workflows
 

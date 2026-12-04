@@ -8,7 +8,8 @@ pub struct Model {
     #[sea_orm(primary_key)]
     pub payment_id: i32,
     pub customer_id: i32,
-    pub invoice_id: i32,
+    #[sea_orm(nullable)]
+    pub invoice_id: Option<i32>,
     #[sea_orm(column_type = "Text")]
     pub payment_method: String,
     #[sea_orm(column_type = "Text", nullable)]

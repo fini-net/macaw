@@ -102,7 +102,7 @@ sqlite3 macaw.db "PRAGMA foreign_keys;"
 - `src/entities/` - sea-orm generated entity types for all database tables (customers, domains, contacts, nameservers, tld_data, invoices, billing_items, payments, audit_log, domain_contacts)
 
 - `src/db/` - Database operations layer wrapping sea-orm entities
-  - `mod.rs` - `db::connect()` opens SQLite with foreign keys enabled
+  - `mod.rs` - `db::connect()` opens SQLite with foreign keys enabled on every pooled connection; `sqlite_url()` turns a filesystem path (including Windows paths) into a URL that both sea-orm and sqlx parse back to the same file
   - `customers.rs` - `create_or_get_customer()`
   - `domains.rs` - `create_or_update_domain()`, `extract_tld()`, `map_opensrs_status()`
   - `contacts.rs` - `find_or_create_contact()`, `link_contact_to_domain()`, `update_contact()` with `UpdateStrategy` (UpdateInPlace or CreateNew)

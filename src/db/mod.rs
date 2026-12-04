@@ -62,6 +62,10 @@ mod tests {
             "/tmp/macaw.db",
             r"C:\Users\RUNNER~1\AppData\Local\Temp\macaw.db",
             "odd?name#1%.db",
+            "/home/me/my dbs/macaw.db",
+            "../x.db",
+            "./data/macaw.db",
+            "caf\u{e9} %41+&=.db",
         ] {
             let url = sqlite_url(path);
             // is_prefix_of panics if sea-orm can't parse the URL
@@ -69,11 +73,34 @@ mod tests {
                 sea_orm::DbBackend::Sqlite.is_prefix_of(&url),
                 "{path} -> {url}"
             );
+            // sqlx must decode the URL back to the exact file we asked for
+            let opts: sea_orm::sqlx::sqlite::SqliteConnectOptions = url
+                .parse()
+                .unwrap_or_else(|e| panic!("{path} -> {url}: {e}"));
+            assert_eq!(
+                opts.get_filename(),
+                std::path::Path::new(&path.replace('\\', "/")),
+                "{path} -> {url}"
+            );
         }
         assert_eq!(
             sqlite_url(r"C:\Temp\macaw.db"),
             "sqlite:C:/Temp/macaw.db?mode=rwc"
         );
+    }
+
+    /// A real database file at a path with a space lands at that exact path.
+    #[tokio::test]
+    async fn connect_creates_file_at_path_with_space() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("my dbs").join("macaw test.db");
+        std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir");
+        let db = connect(path.to_str().unwrap()).await.expect("connect");
+        db.execute_unprepared("CREATE TABLE t (x INTEGER);")
+            .await
+            .expect("create table");
+        db.close().await.ok();
+        assert!(path.exists(), "expected database at {}", path.display());
     }
 
     /// Spin up a throwaway SQLite file (not `:memory:`, since the pool opens

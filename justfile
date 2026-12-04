@@ -22,12 +22,12 @@ list_recipes:
 # run the code and see how it goes
 [group('Rust')]
 try:
-  just with_secrets "{{cargo}} run"
+  just with_secrets {{cargo}} run
 
 # run with backtrace enabled
 [group('Rust')]
 backtrace:
-  RUST_BACKTRACE=1 just with_secrets "{{cargo}} run"
+  RUST_BACKTRACE=1 just with_secrets {{cargo}} run
 
 # what have you broken?
 [group('Rust')]
@@ -63,12 +63,12 @@ update_deps:
 # run cargo with OpenSRS credentials available
 [group('Rust')]
 run_with_creds subcommand="sync":
-  just with_secrets "{{cargo}} run {{subcommand}}"
+  just with_secrets {{cargo}} run {{subcommand}}
 
 # run tests with OpenSRS credentials available
 [group('Rust')]
 test_with_creds:
-  just with_secrets "{{cargo}} test"
+  just with_secrets {{cargo}} test
 
 # verify 1Password CLI is authenticated
 [group('Secrets')]
@@ -89,12 +89,14 @@ fnox_test:
 
 # export secrets to environment and run a command
 [group('Secrets')]
-with_secrets command:
+[positional-arguments]
+with_secrets +command:
   #!/usr/bin/env bash
   set -euo pipefail
-  export OPENSRS_USERNAME=$(fnox get OPENSRS_USERNAME | tail -1)
-  export OPENSRS_CREDENTIAL=$(fnox get OPENSRS_CREDENTIAL | tail -1)
-  {{ command }}
+  OPENSRS_USERNAME=$(fnox get OPENSRS_USERNAME | tail -1)
+  OPENSRS_CREDENTIAL=$(fnox get OPENSRS_CREDENTIAL | tail -1)
+  export OPENSRS_USERNAME OPENSRS_CREDENTIAL
+  exec "$@"
 
 # preview what cargo-dist will build (dry run)
 [group('Release')]
@@ -117,15 +119,17 @@ rust_release rel_version:
     #!/usr/bin/env bash
     set -euo pipefail
 
+    REL_VERSION="{{rel_version}}"
+
     # Validate version format (vX.Y.Z)
-    if [[ ! "{{rel_version}}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    if [[ ! "$REL_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         echo "Error: Version must be in format vX.Y.Z (e.g., v0.1.0)"
         exit 1
     fi
 
-    echo "Creating and pushing tag {{rel_version}}..."
-    git tag "{{rel_version}}"
-    git push origin "{{rel_version}}"
+    echo "Creating and pushing tag $REL_VERSION..."
+    git tag "$REL_VERSION"
+    git push origin "$REL_VERSION"
 
     echo "Tag pushed. GitHub Actions will build binaries and create release."
     echo "Watch progress: https://github.com/fini-net/macaw/actions"

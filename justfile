@@ -10,7 +10,9 @@ import? '.just/compliance.just'
 import? '.just/gh-process.just'
 import? '.just/cue-verify.just'
 
-# rustup-managed toolchain (no brew rust)
+# rustup-managed toolchain (no brew rust). Pinning through rustup keeps a
+# Homebrew cargo earlier in PATH from winning; "stable" matches the channel
+# in rust-toolchain.toml, so the two can't disagree.
 cargo := "rustup run stable cargo"
 
 # just list (default)

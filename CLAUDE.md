@@ -179,7 +179,7 @@ sea-orm-cli generate entity \
     --output-dir src/entities
 ```
 
-Regenerate after schema changes. Key considerations:
+Regenerate after schema changes. The sea-orm 2.0 upgrade did not need regenerated entities; the 1.x-generated ones compile unchanged, and `db::tests::sqlite_type_round_trip` checks the Decimal, bool and TEXT datetime mappings against `docs/schema.sql`. Key considerations:
 
 - SQLite BOOLEAN (INTEGER) maps to Rust `bool`
 - Audit logging is handled in the application layer in `src/db/audit.rs`
@@ -326,6 +326,8 @@ Validation is enforced via CUE schema in `docs/repo-toml.cue` and verified with 
 
 ### Quality Checks
 
+The `just` recipes call cargo as `rustup run stable cargo` so a Homebrew Rust on PATH can't sneak in. The plain `cargo` commands below assume rustup's shims come first on your PATH.
+
 ```bash
 just check         # Run all checks: fmt, clippy, test
 cargo fmt --check  # Check code formatting
@@ -397,7 +399,7 @@ When implementing the backend:
    - Passwords handled by Authelia (external authentication)
 3. **Row-Level Security**: Always filter queries by `customer_id` to prevent unauthorized access
 4. **Audit Logging**: Populate `audit_log` for all domain/contact/billing changes with IP address and user agent
-5. **Cargo Audit**: No advisories are ignored. The sea-orm 2.0 upgrade (sqlx 0.9) dropped the `rsa` crate (RUSTSEC-2023-0071) and moved `libsqlite3-sys` past RUSTSEC-2026-0459. The remaining `chrono` "unmaintained" notice is a warning only.
+5. **Cargo Audit**: No advisories are ignored. The sea-orm 2.0 upgrade (sqlx 0.9) dropped the `rsa` crate (RUSTSEC-2023-0071) and moved `libsqlite3-sys` past RUSTSEC-2026-0459. The remaining `chrono` "unmaintained" notice is a warning only. This was true as of December 2026; the weekly `cargo audit` workflow is the real source of truth.
 
 ## GitHub Actions Workflows
 

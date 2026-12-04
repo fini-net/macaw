@@ -18,3 +18,6 @@ publish-prereleases = false
 install-path = "CARGO_HOME"
 # Whether to install an updater program
 install-updater = false
+# release.yml is hand-edited for least-privilege token permissions
+# (OpenSSF Scorecard); don't let dist flag or regenerate it
+allow-dirty = ["ci"]

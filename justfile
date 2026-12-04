@@ -10,6 +10,9 @@ import? '.just/compliance.just'
 import? '.just/gh-process.just'
 import? '.just/cue-verify.just'
 
+# rustup-managed toolchain (no brew rust)
+cargo := "rustup run stable cargo"
+
 # just list (default)
 list_recipes:
   just --list
@@ -17,46 +20,53 @@ list_recipes:
 # run the code and see how it goes
 [group('Rust')]
 try:
-  just with_secrets "cargo run"
+  just with_secrets "{{cargo}} run"
 
 # run with backtrace enabled
 [group('Rust')]
 backtrace:
-  RUST_BACKTRACE=1 just with_secrets "cargo run"
+  RUST_BACKTRACE=1 just with_secrets "{{cargo}} run"
 
 # what have you broken?
 [group('Rust')]
 check:
-  cargo fmt --check
-  cargo check
-  cargo clippy
-  cargo test --workspace
+  {{cargo}} fmt --check
+  {{cargo}} check
+  {{cargo}} clippy
+  {{cargo}} test --workspace
 
 # check dependencies for security vulnerabilities
 [group('Rust')]
 audit:
-  cargo audit
+  {{cargo}} audit
 
 # generate lcov.info coverage report for Codecov (requires cargo-llvm-cov)
 [group('Rust')]
 coverage:
-  cargo llvm-cov --workspace --lcov --output-path lcov.info
+  {{cargo}} llvm-cov --workspace --lcov --output-path lcov.info
 
 # add a crate dependancy
 [group('Rust')]
 newdep crate_name:
-  cargo add {{crate_name}}
-  cargo doc
+  {{cargo}} add {{crate_name}}
+  {{cargo}} doc
+
+# update dependencies in Cargo.lock (within Cargo.toml semver ranges)
+[group('Rust')]
+update_deps:
+  {{cargo}} update --verbose
+  {{cargo}} check
+  @git diff --stat Cargo.lock
 
 # run cargo with OpenSRS credentials available
 [group('Rust')]
 run_with_creds subcommand="sync":
-  just with_secrets "cargo run {{subcommand}}"
+  just with_secrets "{{cargo}} run {{subcommand}}"
 
 # run tests with OpenSRS credentials available
 [group('Rust')]
 test_with_creds:
-  just with_secrets "cargo test"
+  just with_secrets "{{cargo}} test"
 
 # verify 1Password CLI is authenticated
 [group('Secrets')]
@@ -111,7 +121,8 @@ rust_release rel_version:
         exit 1
     fi
 
-    echo "Creating and pushing tag {{rel_version}}..."                                                                          git tag "{{rel_version}}"
+    echo "Creating and pushing tag {{rel_version}}..."
+    git tag "{{rel_version}}"
     git push origin "{{rel_version}}"
 
     echo "Tag pushed. GitHub Actions will build binaries and create release."

@@ -73,7 +73,7 @@ pub struct GetDomainsByExpireDateResponseAttrs {
 }
 
 /// Information about an expiring domain
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Clone, Default)]
 pub struct ExpiringDomain {
     pub name: String,
     pub expiredate: String,

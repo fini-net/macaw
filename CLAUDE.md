@@ -102,7 +102,7 @@ sqlite3 macaw.db "PRAGMA foreign_keys;"
 - `src/entities/` - sea-orm generated entity types for all database tables (customers, domains, contacts, nameservers, tld_data, invoices, billing_items, payments, audit_log, domain_contacts)
 
 - `src/db/` - Database operations layer wrapping sea-orm entities
-  - `mod.rs` - `db::connect()` opens SQLite with foreign keys enabled
+  - `mod.rs` - `db::connect()` opens SQLite with foreign keys enabled on every pooled connection; `sqlite_url()` turns a filesystem path (including Windows paths) into a URL that both sea-orm and sqlx parse back to the same file
   - `customers.rs` - `create_or_get_customer()`
   - `domains.rs` - `create_or_update_domain()`, `extract_tld()`, `map_opensrs_status()`
   - `contacts.rs` - `find_or_create_contact()`, `link_contact_to_domain()`, `update_contact()` with `UpdateStrategy` (UpdateInPlace or CreateNew)
@@ -167,7 +167,7 @@ Tests use `serial_test` crate for environment variable isolation. Integration te
 - **Hashing**: md-5 0.10 for OpenSRS signature
 - **Error Handling**: thiserror 2.0
 - **Date/Time**: chrono 0.4
-- **Database**: sea-orm 1.1 with sqlx-sqlite and runtime-tokio-native-tls
+- **Database**: sea-orm 2.0 (sqlx 0.9) with sqlx-sqlite and runtime-tokio-native-tls
 
 ### sea-orm Notes
 
@@ -179,7 +179,9 @@ sea-orm-cli generate entity \
     --output-dir src/entities
 ```
 
-Regenerate after schema changes. Key considerations:
+Regenerate after schema changes. The sea-orm 2.0 upgrade did not need regenerated entities; the 1.x-generated ones compile unchanged, and `db::tests::sqlite_type_round_trip` checks the Decimal, bool and TEXT datetime mappings against `docs/schema.sql`.
+
+Two entity fields are hand-edited and must be re-applied after regenerating: `billing_items.domain_id` and `payments.invoice_id` are `Option<i32>` with `#[sea_orm(nullable)]`, because the schema allows NULL there (`ON DELETE SET NULL`) but the 1.x generator emitted plain `i32`. `db::tests::on_delete_rules_match_schema` fails to compile or decode if they regress. Key considerations:
 
 - SQLite BOOLEAN (INTEGER) maps to Rust `bool`
 - Audit logging is handled in the application layer in `src/db/audit.rs`
@@ -326,6 +328,8 @@ Validation is enforced via CUE schema in `docs/repo-toml.cue` and verified with 
 
 ### Quality Checks
 
+The `just` recipes call cargo as `rustup run stable cargo` so a Homebrew Rust on PATH can't sneak in. The plain `cargo` commands below assume rustup's shims come first on your PATH.
+
 ```bash
 just check         # Run all checks: fmt, clippy, test
 cargo fmt --check  # Check code formatting
@@ -397,7 +401,7 @@ When implementing the backend:
    - Passwords handled by Authelia (external authentication)
 3. **Row-Level Security**: Always filter queries by `customer_id` to prevent unauthorized access
 4. **Audit Logging**: Populate `audit_log` for all domain/contact/billing changes with IP address and user agent
-5. **Cargo Audit Configuration**: The project uses `.cargo/audit.toml` to ignore RUSTSEC-2023-0071 (Marvin Attack in `rsa` crate). This is safe because the vulnerability is in MySQL TLS code that macaw never uses - macaw exclusively uses SQLite. The `rsa` crate is only a transitive dependency via `sqlx-mysql`. Review this ignore when upgrading sea-orm or sqlx.
+5. **Cargo Audit**: No advisories are ignored. The sea-orm 2.0 upgrade (sqlx 0.9) dropped the `rsa` crate (RUSTSEC-2023-0071) and moved `libsqlite3-sys` past RUSTSEC-2026-0459. The remaining `chrono` "unmaintained" notice is a warning only. The weekly `cargo audit` workflow is the source of truth for current advisories.
 
 ## GitHub Actions Workflows
 

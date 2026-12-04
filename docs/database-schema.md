@@ -417,6 +417,15 @@ SQLite has dynamic typing, but the schema uses type affinities:
 - `BOOLEAN`: Stored as INTEGER (0 = false, 1 = true)
 - `DATETIME`: Stored as TEXT in ISO 8601 format
 
+### Datetime Formats
+
+Two formats can currently end up in the same `DATETIME` column:
+
+- The application writes RFC 3339 (`2026-12-04T16:53:32.123+00:00`) via `chrono::Utc::now().to_rfc3339()`.
+- Columns left to `DEFAULT CURRENT_TIMESTAMP` get SQLite's `2026-12-04 16:53:32` (UTC, space separator, no offset). Today that means every row in `invoices`, `billing_items` and `payments`, which have no `db::` helpers yet.
+
+Text comparison sorts the space before `T`, and RFC 3339 parsers reject the SQLite form, so code reading these columns should not assume one format until this is fixed. Tracked in [#70](https://github.com/fini-net/macaw/issues/70); `db::tests::sqlite_type_round_trip` pins the current default.
+
 ### Boolean Handling
 
 SQLite doesn't have a native BOOLEAN type. The schema uses:
@@ -435,7 +444,7 @@ Enable foreign key support in SQLite:
 PRAGMA foreign_keys = ON;
 ```
 
-This must be executed for each database connection.
+This must be executed for each database connection. `db::connect()` handles it by setting `foreign_keys(true)` on sqlx's `SqliteConnectOptions`, which applies to every connection in the pool.
 
 ### Auto-increment
 

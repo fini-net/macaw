@@ -37,6 +37,11 @@ check:
 audit:
   cargo audit
 
+# generate lcov.info coverage report for Codecov (requires cargo-llvm-cov)
+[group('Rust')]
+coverage:
+  cargo llvm-cov --workspace --lcov --output-path lcov.info
+
 # add a crate dependancy
 [group('Rust')]
 newdep crate_name:

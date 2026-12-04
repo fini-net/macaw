@@ -42,6 +42,9 @@ fnox.local.toml
 # Added by cargo
 /target
 
+# coverage report from `just coverage`
+lcov.info
+
 # Macaw-specific files
 domains.toml
 macaw.db

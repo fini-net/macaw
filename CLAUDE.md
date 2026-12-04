@@ -333,6 +333,7 @@ cargo check        # Compile check without building
 cargo clippy       # Run linter
 cargo test         # Run all tests
 just audit         # Check for security vulnerabilities (weekly in CI via audit.yml)
+just coverage      # Generate lcov.info coverage report (requires cargo-llvm-cov)
 ```
 
 ### Running the Application
@@ -407,7 +408,7 @@ Six workflows run on PRs and pushes to main:
 - `actionlint` - Lints GitHub Actions workflow files
 - `cue-verify` - Validates .repo.toml structure and flag configuration
 - `rust` - Rust build and test workflow
-- `verify` - Cross-platform testing with `just check`
+- `verify` - Cross-platform testing with `just check`, plus a `coverage` job that runs `just coverage` on Linux and uploads `lcov.info` to Codecov via OIDC (no token secret; the Codecov GitHub App is installed). Coverage thresholds live in `codecov.yml`.
 
 A weekly scheduled workflow also runs:
 

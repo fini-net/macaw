@@ -167,7 +167,7 @@ Tests use `serial_test` crate for environment variable isolation. Integration te
 - **Hashing**: md-5 0.10 for OpenSRS signature
 - **Error Handling**: thiserror 2.0
 - **Date/Time**: chrono 0.4
-- **Database**: sea-orm 1.1 with sqlx-sqlite and runtime-tokio-native-tls
+- **Database**: sea-orm 2.0 (sqlx 0.9) with sqlx-sqlite and runtime-tokio-native-tls
 
 ### sea-orm Notes
 
@@ -397,7 +397,7 @@ When implementing the backend:
    - Passwords handled by Authelia (external authentication)
 3. **Row-Level Security**: Always filter queries by `customer_id` to prevent unauthorized access
 4. **Audit Logging**: Populate `audit_log` for all domain/contact/billing changes with IP address and user agent
-5. **Cargo Audit Configuration**: The project uses `.cargo/audit.toml` to ignore RUSTSEC-2023-0071 (Marvin Attack in `rsa` crate). This is safe because the vulnerability is in MySQL TLS code that macaw never uses - macaw exclusively uses SQLite. The `rsa` crate is only a transitive dependency via `sqlx-mysql`. Review this ignore when upgrading sea-orm or sqlx.
+5. **Cargo Audit**: No advisories are ignored. The sea-orm 2.0 upgrade (sqlx 0.9) dropped the `rsa` crate (RUSTSEC-2023-0071) and moved `libsqlite3-sys` past RUSTSEC-2026-0459. The remaining `chrono` "unmaintained" notice is a warning only.
 
 ## GitHub Actions Workflows
 

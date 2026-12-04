@@ -5,15 +5,11 @@ use quick_xml::escape::unescape as unescape_xml;
 
 /// Decode and unescape a `BytesText` event into an owned, trimmed `String`.
 ///
-/// `quick-xml` 0.41 removed `BytesText::unescape()`; the replacement is the
-/// free function `quick_xml::escape::unescape`, which operates on a `&str`.
-/// OpenSRS responses are UTF-8, so we decode the raw bytes and then unescape.
+/// Since `quick-xml` 0.42, `BytesText` holds already-decoded UTF-8 and derefs
+/// to the raw (still escaped) `&str`, so we only need the free function
+/// `quick_xml::escape::unescape` to resolve entities like `&amp;`.
 fn text_event_to_string(e: &quick_xml::events::BytesText<'_>) -> String {
-    let decoded = e.decode().unwrap_or_default();
-    unescape_xml(&decoded)
-        .unwrap_or_default()
-        .trim()
-        .to_string()
+    unescape_xml(e).unwrap_or_default().trim().to_string()
 }
 
 /// Serialize request to OpenSRS XML format
@@ -121,15 +117,20 @@ pub fn deserialize_response(xml: &str) -> Result<GetDomainsByExpireDateResponse>
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().as_ref().to_string();
                 if name == "data_block" {
                     in_data_block = true;
                 } else if name == "item" {
                     // Extract key attribute
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == b"key" {
-                            current_key = String::from_utf8_lossy(&attr.value).to_string();
+                        if attr.key.as_ref() == "key" {
+                            current_key = attr.value.to_string();
                         }
+                    }
+                    // <item key="exp_domains"> wraps a <dt_array> and has no
+                    // text of its own, so switch modes when it opens.
+                    if in_data_block && current_key == "exp_domains" {
+                        in_exp_domains = true;
                     }
                 }
             }
@@ -182,12 +183,11 @@ pub fn deserialize_response(xml: &str) -> Result<GetDomainsByExpireDateResponse>
                             current_domain = None;
                         }
                     }
-                    "exp_domains" => in_exp_domains = true,
                     _ => {}
                 }
             }
             Ok(Event::End(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().as_ref().to_string();
                 if name == "data_block" {
                     in_data_block = false;
                     in_exp_domains = false;
@@ -719,13 +719,13 @@ pub fn deserialize_domain_all_info(xml: &str) -> Result<GetDomainAllInfoResponse
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().as_ref().to_string();
                 if name == "data_block" {
                     in_data_block = true;
                 } else if name == "item" {
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == b"key" {
-                            let key = String::from_utf8_lossy(&attr.value).to_string();
+                        if attr.key.as_ref() == "key" {
+                            let key = attr.value.to_string();
                             current_key = key.clone();
 
                             // Check if entering a contact type
@@ -786,7 +786,7 @@ pub fn deserialize_domain_all_info(xml: &str) -> Result<GetDomainAllInfoResponse
                 }
             }
             Ok(Event::End(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().as_ref().to_string();
                 if name == "data_block" {
                     in_data_block = false;
                 } else if name == "item" {
@@ -864,13 +864,13 @@ pub fn deserialize_set_contact_response(xml: &str) -> Result<SetContactResponse>
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().as_ref().to_string();
                 if name == "data_block" {
                     in_data_block = true;
                 } else if name == "item" {
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == b"key" {
-                            current_key = String::from_utf8_lossy(&attr.value).to_string();
+                        if attr.key.as_ref() == "key" {
+                            current_key = attr.value.to_string();
                         }
                     }
                 }
@@ -895,7 +895,7 @@ pub fn deserialize_set_contact_response(xml: &str) -> Result<SetContactResponse>
                 }
             }
             Ok(Event::End(e)) => {
-                let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let name = e.name().as_ref().to_string();
                 if name == "data_block" {
                     in_data_block = false;
                 }
@@ -949,6 +949,57 @@ mod tests {
         assert!(xml.contains("<item key=\"protocol\">XCP</item>"));
         assert!(xml.contains("<item key=\"exp_from\">2026-01-01</item>"));
         assert!(xml.contains("<item key=\"exp_to\">2026-12-31</item>"));
+    }
+
+    #[test]
+    fn test_deserialize_expiring_domains_response() {
+        let xml = r#"<?xml version='1.0' encoding='UTF-8' standalone='no' ?>
+<!DOCTYPE OPS_envelope SYSTEM 'ops.dtd'>
+<OPS_envelope>
+  <header><version>0.9</version></header>
+  <body>
+    <data_block>
+      <dt_assoc>
+        <item key="is_success">1</item>
+        <item key="response_code">200</item>
+        <item key="response_text">Command Successful</item>
+        <item key="attributes">
+          <dt_assoc>
+            <item key="page">1</item>
+            <item key="total">1</item>
+            <item key="remainder">0</item>
+            <item key="exp_domains">
+              <dt_array>
+                <item key="0">
+                  <dt_assoc>
+                    <item key="name">example.com</item>
+                    <item key="expiredate">2026-06-01 00:00:00</item>
+                    <item key="f_auto_renew">Y</item>
+                    <item key="f_let_expire">N</item>
+                  </dt_assoc>
+                </item>
+              </dt_array>
+            </item>
+          </dt_assoc>
+        </item>
+      </dt_assoc>
+    </data_block>
+  </body>
+</OPS_envelope>"#;
+
+        let resp = deserialize_response(xml).unwrap();
+
+        assert!(resp.is_success);
+        assert_eq!(resp.response_code, "200");
+        assert_eq!(resp.response_text, "Command Successful");
+        assert_eq!(resp.attributes.total, 1);
+        assert_eq!(resp.attributes.remainder, 0);
+        assert_eq!(resp.attributes.exp_domains.len(), 1);
+        let d = &resp.attributes.exp_domains[0];
+        assert_eq!(d.name, "example.com");
+        assert_eq!(d.expiredate, "2026-06-01 00:00:00");
+        assert_eq!(d.f_auto_renew, "Y");
+        assert_eq!(d.f_let_expire, "N");
     }
 
     #[test]

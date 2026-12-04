@@ -163,8 +163,8 @@ Tests use `serial_test` crate for environment variable isolation. Integration te
 - **Async runtime**: tokio 1 (full)
 - **CLI**: clap 4 (derive)
 - **HTTP Client**: ureq 3.0 (blocking, with native-tls)
-- **XML**: quick-xml 0.36 with manual serialization
-- **Hashing**: md-5 0.10 for OpenSRS signature
+- **XML**: quick-xml 0.42 with manual serialization
+- **Hashing**: md-5 0.11 for OpenSRS signature
 - **Error Handling**: thiserror 2.0
 - **Date/Time**: chrono 0.4
 - **Database**: sea-orm 2.0 (sqlx 0.9) with sqlx-sqlite and runtime-tokio-native-tls

@@ -179,7 +179,9 @@ sea-orm-cli generate entity \
     --output-dir src/entities
 ```
 
-Regenerate after schema changes. The sea-orm 2.0 upgrade did not need regenerated entities; the 1.x-generated ones compile unchanged, and `db::tests::sqlite_type_round_trip` checks the Decimal, bool and TEXT datetime mappings against `docs/schema.sql`. Key considerations:
+Regenerate after schema changes. The sea-orm 2.0 upgrade did not need regenerated entities; the 1.x-generated ones compile unchanged, and `db::tests::sqlite_type_round_trip` checks the Decimal, bool and TEXT datetime mappings against `docs/schema.sql`.
+
+Two entity fields are hand-edited and must be re-applied after regenerating: `billing_items.domain_id` and `payments.invoice_id` are `Option<i32>` with `#[sea_orm(nullable)]`, because the schema allows NULL there (`ON DELETE SET NULL`) but the 1.x generator emitted plain `i32`. `db::tests::on_delete_rules_match_schema` fails to compile or decode if they regress. Key considerations:
 
 - SQLite BOOLEAN (INTEGER) maps to Rust `bool`
 - Audit logging is handled in the application layer in `src/db/audit.rs`

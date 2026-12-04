@@ -11,8 +11,8 @@ import? '.just/gh-process.just'
 import? '.just/cue-verify.just'
 
 # rustup-managed toolchain (no brew rust). Pinning through rustup keeps a
-# Homebrew cargo earlier in PATH from winning; "stable" matches the channel
-# in rust-toolchain.toml, so the two can't disagree.
+# Homebrew cargo earlier in PATH from winning. "stable" here overrides
+# rust-toolchain.toml, so if that file ever pins a version, change this too.
 cargo := "rustup run stable cargo"
 
 # just list (default)

@@ -23,7 +23,7 @@ serde_json = "1.0"
 
 [dev-dependencies]
 serial_test = "3.2"
-tempfile = "3.27.0"
+tempfile = "3"
 
 [lib]
 name = "macaw"

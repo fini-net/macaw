@@ -48,8 +48,13 @@ pub async fn connect(database_path: &str) -> Result<DatabaseConnection, DbErr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entities::prelude::Customers;
-    use sea_orm::EntityTrait;
+    use crate::entities::prelude::{BillingItems, Customers, Invoices, Payments};
+    use crate::entities::{billing_items, invoices, payments};
+    use sea_orm::entity::prelude::Decimal;
+    use sea_orm::{
+        ActiveModelTrait, ColumnTrait, DbBackend, EntityTrait, QueryFilter, Set, Statement,
+        TransactionTrait,
+    };
 
     #[test]
     fn sqlite_url_parses_for_every_platform_path() {
@@ -74,18 +79,16 @@ mod tests {
 
     /// Spin up a throwaway SQLite file (not `:memory:`, since the pool opens
     /// several connections and each would get its own empty database).
-    async fn test_db(name: &str) -> (DatabaseConnection, std::path::PathBuf) {
-        let path = std::env::temp_dir().join(format!(
-            "macaw-test-{}-{}-{}.db",
-            name,
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
+    /// The database lives in a `TempDir`, so it and any `-wal`/`-shm`
+    /// sidecars are removed when the guard drops, even if an assertion panics.
+    async fn test_db() -> (DatabaseConnection, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("macaw-test.db");
         let db = connect(path.to_str().unwrap()).await.expect("connect");
         db.execute_unprepared(include_str!("../../docs/schema.sql"))
             .await
             .expect("load schema");
-        (db, path)
+        (db, dir)
     }
 
     /// Round-trips the SQLite type mappings sea-orm has to get right:
@@ -93,7 +96,7 @@ mod tests {
     /// DATETIME stored as ISO 8601 TEXT.
     #[tokio::test]
     async fn sqlite_type_round_trip() {
-        let (db, path) = test_db("roundtrip").await;
+        let (db, _dir) = test_db().await;
 
         let customer = customers::create_or_get_customer(&db, "alice", "alice@example.com")
             .await
@@ -144,7 +147,128 @@ mod tests {
         assert_eq!(domain.auth_code, None);
         assert_eq!(domain.expiration_date, "2027-01-01T00:00:00+00:00");
 
+        // Decimal columns are REAL in the schema, so a non-zero value with
+        // cents is the case that would expose float drift (12.34 -> 12.339...).
+        let price: Decimal = "12.34".parse().unwrap();
+        let invoice = invoices::ActiveModel {
+            customer_id: Set(customer.customer_id),
+            invoice_number: Set("INV-0001".to_string()),
+            invoice_date: Set("2026-12-01T00:00:00+00:00".to_string()),
+            due_date: Set("2026-12-31T00:00:00+00:00".to_string()),
+            total_amount: Set(price * Decimal::from(2)),
+            paid_amount: Set(price),
+            status: Set("issued".to_string()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .expect("insert invoice");
+
+        billing_items::ActiveModel {
+            invoice_id: Set(invoice.invoice_id),
+            domain_id: Set(domain.domain_id),
+            item_type: Set("renewal".to_string()),
+            description: Set("example.com renewal".to_string()),
+            quantity: Set(2),
+            unit_price: Set(price),
+            total_price: Set(price * Decimal::from(2)),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .expect("insert billing item");
+
+        payments::ActiveModel {
+            customer_id: Set(customer.customer_id),
+            invoice_id: Set(invoice.invoice_id),
+            payment_method: Set("credit_card".to_string()),
+            transaction_id: Set(Some("txn_123".to_string())),
+            amount: Set(price),
+            status: Set("completed".to_string()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .expect("insert payment");
+
+        let invoice = Invoices::find_by_id(invoice.invoice_id)
+            .one(&db)
+            .await
+            .expect("query")
+            .expect("invoice exists");
+        assert_eq!(invoice.total_amount.to_string(), "24.68");
+        assert_eq!(invoice.paid_amount.to_string(), "12.34");
+
+        let item = BillingItems::find()
+            .filter(billing_items::Column::InvoiceId.eq(invoice.invoice_id))
+            .one(&db)
+            .await
+            .expect("query")
+            .expect("billing item exists");
+        assert_eq!(item.unit_price.to_string(), "12.34");
+        assert_eq!(item.total_price.to_string(), "24.68");
+        assert_eq!(item.quantity, 2);
+
+        let payment = Payments::find()
+            .filter(payments::Column::InvoiceId.eq(invoice.invoice_id))
+            .one(&db)
+            .await
+            .expect("query")
+            .expect("payment exists");
+        assert_eq!(payment.amount.to_string(), "12.34");
+        // payment_date was left to the schema's `DEFAULT CURRENT_TIMESTAMP`,
+        // which SQLite writes as "YYYY-MM-DD HH:MM:SS" (UTC, no offset), not
+        // the RFC 3339 the application layer writes. Pin that so a change in
+        // either direction is noticed.
+        assert!(
+            chrono::NaiveDateTime::parse_from_str(&payment.payment_date, "%Y-%m-%d %H:%M:%S")
+                .is_ok(),
+            "unexpected default timestamp format: {}",
+            payment.payment_date
+        );
+
         db.close().await.ok();
-        let _ = std::fs::remove_file(path);
+    }
+
+    /// `PRAGMA foreign_keys` is per-connection in SQLite, so running it once
+    /// after connecting only covers whichever pooled connection ran it. Hold
+    /// several transactions open at once to force distinct connections and
+    /// check that each one enforces foreign keys.
+    #[tokio::test]
+    async fn foreign_keys_enforced_on_every_pooled_connection() {
+        let (db, _dir) = test_db().await;
+
+        let mut txns = Vec::new();
+        for _ in 0..5 {
+            txns.push(db.begin().await.expect("begin"));
+        }
+        for txn in &txns {
+            let row = txn
+                .query_one_raw(Statement::from_string(
+                    DbBackend::Sqlite,
+                    "PRAGMA foreign_keys;",
+                ))
+                .await
+                .expect("pragma")
+                .expect("pragma row");
+            let enabled: i32 = row.try_get_by_index(0).expect("pragma value");
+            assert_eq!(enabled, 1);
+        }
+        for txn in txns {
+            txn.rollback().await.expect("rollback");
+        }
+
+        let orphan = payments::ActiveModel {
+            customer_id: Set(9999),
+            invoice_id: Set(9999),
+            payment_method: Set("other".to_string()),
+            amount: Set(Decimal::from(1)),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await;
+        assert!(orphan.is_err(), "orphan payment should violate FKs");
+
+        db.close().await.ok();
     }
 }

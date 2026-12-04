@@ -8,9 +8,25 @@ pub mod domains;
 pub mod nameservers;
 pub mod tld_data;
 
+/// Build a SQLite connection URL from a filesystem path.
+///
+/// sea-orm runs the URL through `url::Url::parse` before sqlx sees it, so
+/// `sqlite://C:\path` fails on Windows (`C:` reads as a host). The
+/// `sqlite:` form with forward slashes parses everywhere, and sqlx strips
+/// either prefix. `%`, `?` and `#` are encoded because sqlx percent-decodes
+/// the filename and splits parameters on `?`.
+pub fn sqlite_url(database_path: &str) -> String {
+    let path = database_path
+        .replace('\\', "/")
+        .replace('%', "%25")
+        .replace('?', "%3F")
+        .replace('#', "%23");
+    format!("sqlite:{}?mode=rwc", path)
+}
+
 /// Connect to the SQLite database at the specified path
 pub async fn connect(database_path: &str) -> Result<DatabaseConnection, DbErr> {
-    let database_url = format!("sqlite://{}?mode=rwc", database_path);
+    let database_url = sqlite_url(database_path);
 
     let mut opt = ConnectOptions::new(database_url);
     opt.max_connections(100)
@@ -34,6 +50,27 @@ mod tests {
     use super::*;
     use crate::entities::prelude::Customers;
     use sea_orm::EntityTrait;
+
+    #[test]
+    fn sqlite_url_parses_for_every_platform_path() {
+        for path in [
+            "macaw.db",
+            "/tmp/macaw.db",
+            r"C:\Users\RUNNER~1\AppData\Local\Temp\macaw.db",
+            "odd?name#1%.db",
+        ] {
+            let url = sqlite_url(path);
+            // is_prefix_of panics if sea-orm can't parse the URL
+            assert!(
+                sea_orm::DbBackend::Sqlite.is_prefix_of(&url),
+                "{path} -> {url}"
+            );
+        }
+        assert_eq!(
+            sqlite_url(r"C:\Temp\macaw.db"),
+            "sqlite:C:/Temp/macaw.db?mode=rwc"
+        );
+    }
 
     /// Spin up a throwaway SQLite file (not `:memory:`, since the pool opens
     /// several connections and each would get its own empty database).

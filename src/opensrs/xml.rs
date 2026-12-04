@@ -7,9 +7,65 @@ use quick_xml::escape::unescape as unescape_xml;
 ///
 /// Since `quick-xml` 0.42, `BytesText` holds already-decoded UTF-8 and derefs
 /// to the raw (still escaped) `&str`, so we only need the free function
-/// `quick_xml::escape::unescape` to resolve entities like `&amp;`.
-fn text_event_to_string(e: &quick_xml::events::BytesText<'_>) -> String {
-    unescape_xml(e).unwrap_or_default().trim().to_string()
+/// `quick_xml::escape::unescape` to resolve entities like `&amp;`. A malformed
+/// entity is an error rather than silently becoming an empty string.
+fn text_event_to_string(e: &quick_xml::events::BytesText<'_>) -> Result<String> {
+    unescape_xml(e)
+        .map(|s| s.trim().to_string())
+        .map_err(|err| OpenSrsError::XmlDeserialize(format!("XML unescape error: {}", err)))
+}
+
+/// Event reader that hands each run of character data back as one `Text`.
+///
+/// Since `quick-xml` 0.38 the reader reports an entity such as `&amp;` as its
+/// own `GeneralRef` event, splitting the text around it. Our parsers treat
+/// each `Text` as a whole value, so `Smith &amp; Sons` would come out as just
+/// `Sons`. This joins consecutive `Text` and `GeneralRef` events back into the
+/// original escaped text, which `text_event_to_string` then unescapes once.
+///
+/// Text is not trimmed by the reader, because trimming each piece would eat
+/// the spaces around an entity; `text_event_to_string` trims the joined text.
+struct MergedEvents<'a> {
+    reader: quick_xml::Reader<&'a [u8]>,
+    pending: Option<quick_xml::events::Event<'a>>,
+}
+
+impl<'a> MergedEvents<'a> {
+    fn new(xml: &'a str) -> Self {
+        Self {
+            reader: quick_xml::Reader::from_str(xml),
+            pending: None,
+        }
+    }
+
+    fn next(&mut self) -> std::result::Result<quick_xml::events::Event<'a>, quick_xml::Error> {
+        use quick_xml::events::{BytesText, Event};
+
+        let first = match self.pending.take() {
+            Some(event) => event,
+            None => self.reader.read_event()?,
+        };
+        let mut text = match first {
+            Event::Text(t) => t.into_inner().into_owned(),
+            Event::GeneralRef(r) => format!("&{};", &*r),
+            other => return Ok(other),
+        };
+        loop {
+            match self.reader.read_event()? {
+                Event::Text(t) => text.push_str(&t),
+                Event::GeneralRef(r) => {
+                    text.push('&');
+                    text.push_str(&r);
+                    text.push(';');
+                }
+                other => {
+                    self.pending = Some(other);
+                    break;
+                }
+            }
+        }
+        Ok(Event::Text(BytesText::from_escaped(text)))
+    }
 }
 
 /// Serialize request to OpenSRS XML format
@@ -90,11 +146,9 @@ pub fn serialize_request(request: &GetDomainsByExpireDateRequest) -> Result<Stri
 ///
 /// OpenSRS uses a dt_assoc/item structure that requires custom parsing.
 pub fn deserialize_response(xml: &str) -> Result<GetDomainsByExpireDateResponse> {
-    use quick_xml::Reader;
     use quick_xml::events::Event;
 
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
+    let mut reader = MergedEvents::new(xml);
 
     let mut is_success = false;
     let mut response_code = String::new();
@@ -105,23 +159,29 @@ pub fn deserialize_response(xml: &str) -> Result<GetDomainsByExpireDateResponse>
     let mut exp_domains = Vec::new();
 
     let mut current_key = String::new();
-    let mut buf = Vec::new();
 
     // Simple state machine to track where we are in the XML
     let mut in_data_block = false;
+    // Keys of the <item> elements we're currently inside, innermost last.
+    let mut item_keys: Vec<String> = Vec::new();
+    // True while inside <item key="exp_domains">.
     let mut in_exp_domains = false;
-    let mut current_domain: Option<ExpiringDomain> = None;
-    #[allow(unused)]
-    let mut domain_field_key = String::new();
+    // Nesting depth of <dt_assoc> elements.
+    let mut assoc_depth = 0usize;
+    // Each domain in the exp_domains array is its own <dt_assoc>. We open a
+    // domain when that element starts and push it when the same element
+    // ends, so field order and missing fields don't matter.
+    let mut current_domain: Option<(usize, ExpiringDomain)> = None;
 
     loop {
-        match reader.read_event_into(&mut buf) {
+        match reader.next() {
             Ok(Event::Start(e)) => {
                 let name = e.name().as_ref().to_string();
                 if name == "data_block" {
                     in_data_block = true;
                 } else if name == "item" {
                     // Extract key attribute
+                    current_key.clear();
                     for attr in e.attributes().flatten() {
                         if attr.key.as_ref() == "key" {
                             current_key = attr.value.to_string();
@@ -132,6 +192,12 @@ pub fn deserialize_response(xml: &str) -> Result<GetDomainsByExpireDateResponse>
                     if in_data_block && current_key == "exp_domains" {
                         in_exp_domains = true;
                     }
+                    item_keys.push(current_key.clone());
+                } else if name == "dt_assoc" {
+                    assoc_depth += 1;
+                    if in_exp_domains && current_domain.is_none() {
+                        current_domain = Some((assoc_depth, ExpiringDomain::default()));
+                    }
                 }
             }
             Ok(Event::Text(e)) => {
@@ -139,8 +205,19 @@ pub fn deserialize_response(xml: &str) -> Result<GetDomainsByExpireDateResponse>
                     continue;
                 }
 
-                let text = text_event_to_string(&e);
+                let text = text_event_to_string(&e)?;
                 if text.is_empty() {
+                    continue;
+                }
+
+                if let Some((_, ref mut domain)) = current_domain {
+                    match current_key.as_str() {
+                        "name" => domain.name = text,
+                        "expiredate" => domain.expiredate = text,
+                        "f_auto_renew" => domain.f_auto_renew = text,
+                        "f_let_expire" => domain.f_let_expire = text,
+                        _ => {}
+                    }
                     continue;
                 }
 
@@ -153,36 +230,6 @@ pub fn deserialize_response(xml: &str) -> Result<GetDomainsByExpireDateResponse>
                     "page" => page = text.parse().unwrap_or(0),
                     "total" => total = text.parse().unwrap_or(0),
                     "remainder" => remainder = text.parse().unwrap_or(0),
-                    "name" if in_exp_domains => {
-                        if let Some(ref mut domain) = current_domain {
-                            domain.name = text;
-                        } else {
-                            current_domain = Some(ExpiringDomain {
-                                name: text,
-                                expiredate: String::new(),
-                                f_auto_renew: String::new(),
-                                f_let_expire: String::new(),
-                            });
-                        }
-                    }
-                    "expiredate" if in_exp_domains => {
-                        if let Some(ref mut domain) = current_domain {
-                            domain.expiredate = text;
-                        }
-                    }
-                    "f_auto_renew" if in_exp_domains => {
-                        if let Some(ref mut domain) = current_domain {
-                            domain.f_auto_renew = text;
-                        }
-                    }
-                    "f_let_expire" if in_exp_domains => {
-                        if let Some(ref mut domain) = current_domain {
-                            domain.f_let_expire = text;
-                            // Domain complete, add to list
-                            exp_domains.push(domain.clone());
-                            current_domain = None;
-                        }
-                    }
                     _ => {}
                 }
             }
@@ -191,6 +238,19 @@ pub fn deserialize_response(xml: &str) -> Result<GetDomainsByExpireDateResponse>
                 if name == "data_block" {
                     in_data_block = false;
                     in_exp_domains = false;
+                } else if name == "item" {
+                    if item_keys.pop().as_deref() == Some("exp_domains") {
+                        in_exp_domains = false;
+                    }
+                    current_key.clear();
+                } else if name == "dt_assoc" {
+                    if matches!(current_domain, Some((depth, _)) if depth == assoc_depth)
+                        && let Some((_, domain)) = current_domain.take()
+                        && !domain.name.is_empty()
+                    {
+                        exp_domains.push(domain);
+                    }
+                    assoc_depth = assoc_depth.saturating_sub(1);
                 }
             }
             Ok(Event::Eof) => break,
@@ -202,7 +262,6 @@ pub fn deserialize_response(xml: &str) -> Result<GetDomainsByExpireDateResponse>
             }
             _ => {}
         }
-        buf.clear();
     }
 
     Ok(GetDomainsByExpireDateResponse {
@@ -676,12 +735,10 @@ pub fn serialize_set_contact_request(request: &SetContactRequest) -> Result<Stri
 /// This is a simplified parser that extracts common fields
 /// For a production system, you'd want more robust parsing
 pub fn deserialize_domain_all_info(xml: &str) -> Result<GetDomainAllInfoResponse> {
-    use quick_xml::Reader;
     use quick_xml::events::Event;
     use std::collections::HashMap;
 
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
+    let mut reader = MergedEvents::new(xml);
 
     let mut is_success = false;
     let mut response_code = String::new();
@@ -705,6 +762,8 @@ pub fn deserialize_domain_all_info(xml: &str) -> Result<GetDomainAllInfoResponse
     // Track current contact being built
     let mut current_contact_type: Option<String> = None;
     let mut current_contact: Option<ContactInfo> = None;
+    // Keys of the <item> elements we're currently inside, innermost last.
+    let mut item_keys: Vec<String> = Vec::new();
 
     // Nameservers
     let nameserver_list: Vec<NameserverInfo> = Vec::new();
@@ -713,16 +772,16 @@ pub fn deserialize_domain_all_info(xml: &str) -> Result<GetDomainAllInfoResponse
     let tld_data_map: HashMap<String, String> = HashMap::new();
 
     let mut current_key = String::new();
-    let mut buf = Vec::new();
     let mut in_data_block = false;
 
     loop {
-        match reader.read_event_into(&mut buf) {
+        match reader.next() {
             Ok(Event::Start(e)) => {
                 let name = e.name().as_ref().to_string();
                 if name == "data_block" {
                     in_data_block = true;
                 } else if name == "item" {
+                    current_key.clear();
                     for attr in e.attributes().flatten() {
                         if attr.key.as_ref() == "key" {
                             let key = attr.value.to_string();
@@ -736,6 +795,7 @@ pub fn deserialize_domain_all_info(xml: &str) -> Result<GetDomainAllInfoResponse
                             }
                         }
                     }
+                    item_keys.push(current_key.clone());
                 }
             }
             Ok(Event::Text(e)) => {
@@ -743,7 +803,7 @@ pub fn deserialize_domain_all_info(xml: &str) -> Result<GetDomainAllInfoResponse
                     continue;
                 }
 
-                let text = text_event_to_string(&e);
+                let text = text_event_to_string(&e)?;
                 if text.is_empty() {
                     continue;
                 }
@@ -790,9 +850,14 @@ pub fn deserialize_domain_all_info(xml: &str) -> Result<GetDomainAllInfoResponse
                 if name == "data_block" {
                     in_data_block = false;
                 } else if name == "item" {
-                    // Check if we're exiting a contact type
-                    if let (Some(contact_type), Some(contact)) =
-                        (current_contact_type.take(), current_contact.take())
+                    // Only the contact's own <item key="owner"> (etc.) closes
+                    // it; the field items nested inside it must not.
+                    let closed_key = item_keys.pop();
+                    current_key.clear();
+                    if closed_key.is_some()
+                        && closed_key == current_contact_type
+                        && let (Some(contact_type), Some(contact)) =
+                            (current_contact_type.take(), current_contact.take())
                     {
                         let populated_contact = Some(contact);
                         match contact_type.as_str() {
@@ -814,7 +879,6 @@ pub fn deserialize_domain_all_info(xml: &str) -> Result<GetDomainAllInfoResponse
             }
             _ => {}
         }
-        buf.clear();
     }
 
     let contact_set = ContactSet {
@@ -847,22 +911,19 @@ pub fn deserialize_domain_all_info(xml: &str) -> Result<GetDomainAllInfoResponse
 
 /// Deserialize OpenSRS set_contact response
 pub fn deserialize_set_contact_response(xml: &str) -> Result<SetContactResponse> {
-    use quick_xml::Reader;
     use quick_xml::events::Event;
 
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
+    let mut reader = MergedEvents::new(xml);
 
     let mut is_success = false;
     let mut response_code = String::new();
     let mut response_text = String::new();
 
     let mut current_key = String::new();
-    let mut buf = Vec::new();
     let mut in_data_block = false;
 
     loop {
-        match reader.read_event_into(&mut buf) {
+        match reader.next() {
             Ok(Event::Start(e)) => {
                 let name = e.name().as_ref().to_string();
                 if name == "data_block" {
@@ -880,7 +941,7 @@ pub fn deserialize_set_contact_response(xml: &str) -> Result<SetContactResponse>
                     continue;
                 }
 
-                let text = text_event_to_string(&e);
+                let text = text_event_to_string(&e)?;
                 if text.is_empty() {
                     continue;
                 }
@@ -909,7 +970,6 @@ pub fn deserialize_set_contact_response(xml: &str) -> Result<SetContactResponse>
             }
             _ => {}
         }
-        buf.clear();
     }
 
     Ok(SetContactResponse {
@@ -962,11 +1022,11 @@ mod tests {
       <dt_assoc>
         <item key="is_success">1</item>
         <item key="response_code">200</item>
-        <item key="response_text">Command Successful</item>
+        <item key="response_text">Smith &amp; Sons &#38; Co</item>
         <item key="attributes">
           <dt_assoc>
             <item key="page">1</item>
-            <item key="total">1</item>
+            <item key="total">2</item>
             <item key="remainder">0</item>
             <item key="exp_domains">
               <dt_array>
@@ -976,6 +1036,13 @@ mod tests {
                     <item key="expiredate">2026-06-01 00:00:00</item>
                     <item key="f_auto_renew">Y</item>
                     <item key="f_let_expire">N</item>
+                  </dt_assoc>
+                </item>
+                <item key="1">
+                  <dt_assoc>
+                    <item key="f_auto_renew">N</item>
+                    <item key="expiredate">2026-09-15 00:00:00</item>
+                    <item key="name">b&amp;b-example.org</item>
                   </dt_assoc>
                 </item>
               </dt_array>
@@ -991,15 +1058,63 @@ mod tests {
 
         assert!(resp.is_success);
         assert_eq!(resp.response_code, "200");
-        assert_eq!(resp.response_text, "Command Successful");
-        assert_eq!(resp.attributes.total, 1);
+        assert_eq!(resp.response_text, "Smith & Sons & Co");
+        assert_eq!(resp.attributes.total, 2);
         assert_eq!(resp.attributes.remainder, 0);
-        assert_eq!(resp.attributes.exp_domains.len(), 1);
+        assert_eq!(resp.attributes.exp_domains.len(), 2);
+
         let d = &resp.attributes.exp_domains[0];
         assert_eq!(d.name, "example.com");
         assert_eq!(d.expiredate, "2026-06-01 00:00:00");
         assert_eq!(d.f_auto_renew, "Y");
         assert_eq!(d.f_let_expire, "N");
+
+        // Fields out of order and f_let_expire missing: still kept, and the
+        // first domain's values must not leak into it.
+        let d = &resp.attributes.exp_domains[1];
+        assert_eq!(d.name, "b&b-example.org");
+        assert_eq!(d.expiredate, "2026-09-15 00:00:00");
+        assert_eq!(d.f_auto_renew, "N");
+        assert_eq!(d.f_let_expire, "");
+    }
+
+    #[test]
+    fn test_deserialize_domain_all_info_keeps_entities_in_contacts() {
+        let xml = r#"<OPS_envelope><body><data_block><dt_assoc>
+            <item key="is_success">1</item>
+            <item key="attributes">
+              <dt_assoc>
+                <item key="domain_name">example.com</item>
+                <item key="contact_set">
+                  <dt_assoc>
+                    <item key="owner">
+                      <dt_assoc>
+                        <item key="first_name">Jane</item>
+                        <item key="org_name">Smith &amp; Sons</item>
+                        <item key="address1">1 &lt;Main&gt; St</item>
+                      </dt_assoc>
+                    </item>
+                  </dt_assoc>
+                </item>
+              </dt_assoc>
+            </item>
+        </dt_assoc></data_block></body></OPS_envelope>"#;
+
+        let resp = deserialize_domain_all_info(xml).unwrap();
+        let owner = resp.attributes.contact_set.owner.unwrap();
+        assert_eq!(owner.first_name, "Jane");
+        assert_eq!(owner.org_name.as_deref(), Some("Smith & Sons"));
+        assert_eq!(owner.address1, "1 <Main> St");
+    }
+
+    #[test]
+    fn test_deserialize_response_rejects_malformed_entity() {
+        let xml = r#"<OPS_envelope><body><data_block><dt_assoc>
+            <item key="response_text">bad &bogus; entity</item>
+        </dt_assoc></data_block></body></OPS_envelope>"#;
+
+        let err = deserialize_response(xml).unwrap_err();
+        assert!(matches!(err, OpenSrsError::XmlDeserialize(_)), "{err:?}");
     }
 
     #[test]

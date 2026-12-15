@@ -9,6 +9,7 @@ import? '.just/shellcheck.just'
 import? '.just/compliance.just'
 import? '.just/gh-process.just'
 import? '.just/cue-verify.just'
+import? '.just/hooks.just'
 
 # rustup-managed toolchain (no brew rust). Pinning through rustup keeps a
 # Homebrew cargo earlier in PATH from winning. "stable" here overrides

@@ -77,8 +77,9 @@ jobs:
             echo "Updating existing tracking issue #$ISSUE"
             gh issue comment "$ISSUE" --body-file "$BODY_FILE"
           else
+            # Assign here: issues opened with GITHUB_TOKEN do not trigger auto-assign.yml
             echo "Creating new tracking issue"
-            gh issue create --title "$TITLE" --body-file "$BODY_FILE" --label bug
+            gh issue create --title "$TITLE" --body-file "$BODY_FILE" --label bug --assignee chicks-net
           fi
 
       - name: Close tracking issue on a clean audit

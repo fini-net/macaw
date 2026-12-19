@@ -14,4 +14,4 @@ web_url = "https://github.com/fini-net/macaw"
 [flags]
 claude = true
 claude-review = true
-copilot-review = true
+copilot-review = false

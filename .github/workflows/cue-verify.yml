@@ -21,7 +21,7 @@ jobs:
         uses: extractions/setup-just@v4
 
       - name: Install CUE
-        uses: cue-lang/setup-cue@v1.0.1
+        uses: cue-lang/setup-cue@v2.0.0
 
       - name: Verify CUE schemas
         run: just cue-verify

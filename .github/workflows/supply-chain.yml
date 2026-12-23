@@ -1,0 +1,85 @@
+---
+name: Supply chain publishers
+
+# Fails if any crates.io dependency can be published by a blocked owner.
+# The logic lives in `just supply_chain` so it runs the same way locally.
+
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'justfile'
+      - '.github/workflows/supply-chain.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'justfile'
+      - '.github/workflows/supply-chain.yml'
+  schedule:
+    # weekly, Tuesdays at 7:40 UTC (offset from the 7:30 cargo audit run);
+    # crate ownership can change without Cargo.lock changing
+    - cron: '40 7 * * 2'
+  workflow_dispatch:
+
+# global permissions
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # space separated crates.io / GitHub logins; a GitHub org name also
+  # matches any github:<org>:<team> owner
+  BLOCKED_PUBLISHERS: tyrchen
+  CARGO_SUPPLY_CHAIN_VERSION: 0.3.8
+  NO_COLOR: '1'
+
+jobs:
+  publishers:
+    name: blocked publishers
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+
+      - name: Install cargo-supply-chain
+        run: cargo install cargo-supply-chain --locked --version "$CARGO_SUPPLY_CHAIN_VERSION"
+
+      - name: Pick a cache week
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      # The crates.io dump is ~90 MB once unpacked; reuse it within a week.
+      - name: Cache crates.io data dump
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/crates.json
+            ~/.cache/crate_owners.json
+            ~/.cache/metadata.json
+            ~/.cache/teams.json
+            ~/.cache/users.json
+          key: supply-chain-dump-${{ steps.week.outputs.week }}
+
+      - name: Check publishers
+        env:
+          # Scheduled and manual runs always fetch a fresh dump; PR and push
+          # runs accept this week's cached copy.
+          SUPPLY_CHAIN_CACHE_MAX_AGE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1h' || '1w' }}
+        run: just supply_chain

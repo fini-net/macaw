@@ -410,7 +410,7 @@ When implementing the backend:
 
 ## GitHub Actions Workflows
 
-Six workflows run on PRs and pushes to main:
+Seven workflows run on PRs and pushes to main:
 
 - `markdownlint` - Enforces markdown standards using `markdownlint-cli2`
 - `checkov` - Security scanning for GitHub Actions (continues on error, outputs SARIF)
@@ -418,6 +418,7 @@ Six workflows run on PRs and pushes to main:
 - `cue-verify` - Validates .repo.toml structure and flag configuration
 - `rust` - Rust build and test workflow
 - `verify` - Cross-platform testing with `just check`, plus a `coverage` job that runs `just coverage` on Linux and uploads `lcov.info` to Codecov via OIDC (no token secret; the Codecov GitHub App is installed). Coverage thresholds live in `codecov.yml`.
+- `supply-chain` - Fails if a blocked owner can publish any dependency (details below)
 
 `supply-chain` runs on PRs and pushes to main that touch `Cargo.toml`, `Cargo.lock`, `justfile` or the workflow itself, plus weekly on Tuesdays, since crate ownership can change without the lock file changing. It calls `just supply_chain`, which uses [cargo-supply-chain](https://github.com/rust-secure-code/cargo-supply-chain) and fails if any crates.io dependency lists an owner in `BLOCKED_PUBLISHERS` (currently `tyrchen`, set in the workflow's `env:`; a GitHub org name there also matches `github:<org>:<team>` owners). It also fails, rather than passing as clean, when the crates.io dump can't be fetched or parsed, a crate has no owner data, or a dependency isn't from crates.io. It only sees crates.io owners, not membership of a GitHub team that owns a crate. The crates.io dump is cached per ISO week; scheduled and manual runs always fetch a fresh one.
 
